@@ -3395,7 +3395,11 @@
         };
 
         let lastTopicId = null; // Last of the 6 main topics answered, so "show this as a table" has context
-        let currentStore = '99999'; // Default store
+        // Selected store survives a page refresh, so its daily question count stays in view
+        let currentStore = (function () {
+            try { const saved = localStorage.getItem('evaCurrentStore'); if (saved && storeDatabase[saved]) return saved; } catch (e) { /* storage blocked */ }
+            return '99999'; // Default store
+        })();
         let currentModule = null; // Track current module
         let lastUserMessage = ''; // Track last user question for favourites
         let favourites = JSON.parse(localStorage.getItem('evaFavourites') || '[]');
@@ -4507,6 +4511,7 @@
             if (storeMatch) {
                 currentStore = storeMatch[1];
                 if (storeDatabase[currentStore]) {
+                    try { localStorage.setItem('evaCurrentStore', currentStore); } catch (e) { /* storage blocked */ }
                     updateQuotaBar();
                     showTypingThenCustom(`📍 Switched to <b>${storeDatabase[currentStore].name}</b> (Store #${currentStore}). What would you like to know?`);
                     return;
