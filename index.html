@@ -2602,7 +2602,19 @@
             content: 'Current plan'; display: inline-block; margin-top: 10px;
             font-size: 10.5px; font-weight: 600; color: #6b7280; background: #f1f3f6; padding: 2px 8px; border-radius: 10px;
         }
-        .eva-upgrade-store { padding: 12px 24px 0; font-size: 12px; color: #6b7280; }
+        .eva-upgrade-store { padding: 12px 24px 0; font-size: 12px; line-height: 1.5; color: #6b7280; }
+        .eva-upgrade-store b { color: #374151; }
+        .eva-upgrade-howto {
+            display: flex; gap: 10px; align-items: flex-start;
+            margin: 14px 24px 0; padding: 12px 14px;
+            border: 1px solid #dbe6fe; background: #f3f7ff; border-radius: 12px;
+            font-size: 13px; line-height: 1.55; color: #374151;
+        }
+        .eva-upgrade-howto > i { font-size: 18px; color: #3b82f6; line-height: 1.3; }
+        .eva-upgrade-howto > div > b:first-child { display: block; color: #111827; margin-bottom: 2px; }
+        .eva-upgrade-overlay.dark-mode .eva-upgrade-store b { color: #e5e7eb; }
+        .eva-upgrade-overlay.dark-mode .eva-upgrade-howto { background: #1e2a44; border-color: #2c3d63; color: #d1d5db; }
+        .eva-upgrade-overlay.dark-mode .eva-upgrade-howto > div > b:first-child { color: #f3f4f6; }
         .eva-upgrade-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 18px 24px 22px; }
         .eva-upgrade-later, .eva-upgrade-confirm {
             padding: 9px 20px; border-radius: 20px; border: none; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit;
@@ -3091,7 +3103,7 @@
         <div class="eva-upgrade-modal">
             <div class="eva-upgrade-head">
                 <h3 id="evaUpgradeTitle"><i class="bi bi-stars"></i> Upgrade to Eva Pro</h3>
-                <p>Ask Eva more questions every day for this store.</p>
+                <p>One upgrade covers every store in your franchisee.</p>
                 <button class="eva-upgrade-close" id="evaUpgradeClose" title="Close"><i class="bi bi-x-lg"></i></button>
             </div>
             <div class="eva-upgrade-plans">
@@ -3107,9 +3119,16 @@
                 </div>
             </div>
             <div class="eva-upgrade-store" id="evaUpgradeStore"></div>
+            <div class="eva-upgrade-howto" id="evaUpgradeHowto">
+                <i class="bi bi-credit-card-2-front"></i>
+                <div>
+                    <b>How to upgrade</b>
+                    Go to <b>Billing &amp; Subscriptions</b> and select <b>Upgrade to Pro</b>.
+                    The upgrade applies to all stores in your franchisee.
+                </div>
+            </div>
             <div class="eva-upgrade-actions">
-                <button class="eva-upgrade-later" id="evaUpgradeLater">Maybe later</button>
-                <button class="eva-upgrade-confirm" id="evaUpgradeConfirm"><i class="bi bi-stars"></i> Upgrade to Pro</button>
+                <button class="eva-upgrade-confirm" id="evaUpgradeGotIt">Got it</button>
             </div>
         </div>
     </div>
@@ -3407,24 +3426,30 @@
         let favourites = JSON.parse(localStorage.getItem('evaFavourites') || '[]');
 
         // ================= Daily question quota (per store) =================
-        // Each store is on a plan with a daily question cap. A store without its own dailyLimit
-        // gets its plan's default. Update storePlans per customer to change a store's plan or cap.
+        // Each franchisee is on a plan; each of its stores gets that plan's daily question cap
+        // (or its own override). Update franchisees / storeLimitOverrides per customer.
         const PLAN_DEFAULTS = {
             free: { label: 'Free', dailyLimit: 5 },
             pro:  { label: 'Pro',  dailyLimit: 50 }
         };
-        const storePlans = {
-            '99999': { plan: 'free' },
-            '10001': { plan: 'free' },
-            '10002': { plan: 'free', dailyLimit: 10 },  // example: custom free cap for this customer
-            '10003': { plan: 'pro' },
-            '10004': { plan: 'pro', dailyLimit: 100 },  // example: custom pro cap for this customer
-            '10005': { plan: 'free' }
+        // The plan belongs to the franchisee: upgrading to Pro (in Billing & Subscriptions) upgrades
+        // every store in that franchisee. The daily limit is still counted per store.
+        const franchisees = {
+            F100: { name: 'Northern Franchise Group', plan: 'free', stores: ['99999', '10001', '10002'] },
+            F200: { name: 'Lakeshore Restaurants Inc.', plan: 'pro', stores: ['10003', '10004', '10005'] }
         };
-        // Prototype: usage and upgrades live in page memory only, so refreshing the tab resets every
-        // store's quota (handy for demos). In production the server should track usage per store per day.
+        // Optional per-store caps that override the plan default, set per plan for each customer
+        const storeLimitOverrides = {
+            '10002': { free: 10 },   // example: custom free cap for this store
+            '10004': { pro: 100 }    // example: custom pro cap for this store
+        };
+        function franchiseeOf(store) {
+            const id = Object.keys(franchisees).find(k => franchisees[k].stores.includes(store));
+            return id ? franchisees[id] : { name: 'your franchisee', plan: 'free', stores: [store] };
+        }
+        // Prototype: usage lives in page memory only, so refreshing the tab resets every store's
+        // quota (handy for demos). In production the server should track usage per store per day.
         let questionUsage = { date: null, counts: {} };  // { date: 'YYYY-MM-DD', counts: { store: n } }
-        const planUpgrades = {};                          // stores upgraded from the popup: { store: 'pro' }
         ['evaQuestionUsage', 'evaStorePlanUpgrades', 'evaCurrentStore'].forEach(k => {
             try { localStorage.removeItem(k); } catch (e) { /* storage blocked */ }  // leftovers from earlier builds
         });
@@ -3439,13 +3464,13 @@
         }
 
         function getStoreQuota(store) {
-            const cfg = storePlans[store] || { plan: 'free' };
-            const upgraded = planUpgrades[store] === 'pro';
-            const plan = upgraded ? 'pro' : (PLAN_DEFAULTS[cfg.plan] ? cfg.plan : 'free');
+            const franchisee = franchiseeOf(store);
+            const plan = PLAN_DEFAULTS[franchisee.plan] ? franchisee.plan : 'free';
             // A custom cap only applies to the plan it was set for
-            const limit = !upgraded && cfg.dailyLimit != null ? cfg.dailyLimit : PLAN_DEFAULTS[plan].dailyLimit;
+            const override = (storeLimitOverrides[store] || {})[plan];
+            const limit = override != null ? override : PLAN_DEFAULTS[plan].dailyLimit;
             const used = readUsage().counts[store] || 0;
-            return { store, plan, label: PLAN_DEFAULTS[plan].label, limit, used, remaining: Math.max(0, limit - used) };
+            return { store, franchisee, plan, label: PLAN_DEFAULTS[plan].label, limit, used, remaining: Math.max(0, limit - used) };
         }
 
         // Call once per question asked. Returns false (and tells the user) when the store is out of questions.
@@ -3493,9 +3518,10 @@
                 div.className = 'chat-msg';
                 const card = quota.plan === 'free'
                     ? `<div class="eva-limit-card">
-                            <div class="eva-limit-title"><i class="bi bi-lock-fill"></i> You've used today's free questions</div>
+                            <div class="eva-limit-title"><i class="bi bi-lock-fill"></i> You've used today's free limit</div>
                             ${escapeHtml(storeLabel(quota.store))} has asked all <b>${quota.limit}</b> questions included in the Free plan today.
-                            Upgrade to <b>Eva Pro</b> to ask up to <b>${PLAN_DEFAULTS.pro.dailyLimit}</b> questions per day.
+                            Upgrade to <b>Eva Pro</b> to ask up to <b>${PLAN_DEFAULTS.pro.dailyLimit}</b> questions per day in
+                            <b>every store of your franchisee</b>${quota.franchisee.stores.length > 1 ? ` (${quota.franchisee.stores.length} stores)` : ''}.
                             <div class="eva-limit-note">Free questions reset at midnight.</div>
                             <button type="button" class="eva-limit-btn" data-eva-upgrade><i class="bi bi-stars"></i> Upgrade to Pro</button>
                        </div>`
@@ -3546,26 +3572,23 @@
             document.getElementById('evaUpgradeProLimit').textContent = PLAN_DEFAULTS.pro.dailyLimit;
             document.getElementById('evaUpgradeFree').classList.toggle('current', quota.plan === 'free');
             document.getElementById('evaUpgradePro').classList.toggle('current', quota.plan === 'pro');
-            document.getElementById('evaUpgradeStore').textContent = `Upgrading ${storeLabel(quota.store)}. Each store has its own daily limit.`;
-            document.getElementById('evaUpgradeConfirm').style.display = quota.plan === 'pro' ? 'none' : '';
+            const fr = quota.franchisee;
+            const n = fr.stores.length;
+            const storeNote = document.getElementById('evaUpgradeStore');
+            storeNote.innerHTML = quota.plan === 'pro'
+                ? `<b>${escapeHtml(fr.name)}</b> is already on Eva Pro for all ${n} store${n > 1 ? 's' : ''}.`
+                : '';
+            storeNote.style.display = quota.plan === 'pro' ? '' : 'none';
+            document.getElementById('evaUpgradeHowto').style.display = quota.plan === 'pro' ? 'none' : '';
             evaUpgradeOverlay.classList.toggle('dark-mode', document.getElementById('chatboxOverlay').classList.contains('dark-mode'));
             evaUpgradeOverlay.classList.add('show');
         }
         function closeUpgradeModal() { evaUpgradeOverlay.classList.remove('show'); }
 
-        // Prototype: upgrading switches the store to Pro on this device. In production this
-        // button should hand off to checkout / sales, and the plan should come from the account.
-        document.getElementById('evaUpgradeConfirm').addEventListener('click', function () {
-            const store = currentStore;
-            planUpgrades[store] = 'pro';
-            closeUpgradeModal();
-            updateQuotaBar();
-            const quota = getStoreQuota(store);
-            showTypingThenCustom(`🎉 <b>${escapeHtml(storeLabel(store))} is now on Eva Pro.</b> You can ask up to <b>${quota.limit}</b> questions per day. <b>${quota.remaining}</b> left today.`);
-        });
+        // Upgrading happens in Billing & Subscriptions, not in the chat; the plan comes from the franchisee
         document.getElementById('evaQuotaUpgrade').addEventListener('click', openUpgradeModal);
         document.getElementById('evaUpgradeClose').addEventListener('click', closeUpgradeModal);
-        document.getElementById('evaUpgradeLater').addEventListener('click', closeUpgradeModal);
+        document.getElementById('evaUpgradeGotIt').addEventListener('click', closeUpgradeModal);
         evaUpgradeOverlay.addEventListener('click', function (e) { if (e.target === evaUpgradeOverlay) closeUpgradeModal(); });
         document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && evaUpgradeOverlay.classList.contains('show')) closeUpgradeModal(); });
         document.addEventListener('click', function (e) { if (e.target.closest('[data-eva-upgrade]')) openUpgradeModal(); });
