@@ -2442,7 +2442,13 @@
             box-shadow: 0 3px 10px rgba(59,130,246,0.35);
         }
 
-        .chatbox-send-btn:hover {
+        .chatbox-input-wrap.disabled { opacity: 0.6; cursor: not-allowed; }
+        .chatbox-input-wrap.disabled:focus-within { box-shadow: none; }
+        .chatbox-input:disabled { cursor: not-allowed; }
+        .chatbox-send-btn:disabled { background: #c7cbd4; box-shadow: none; cursor: not-allowed; transform: none; }
+        .chatbox-overlay.dark-mode .chatbox-send-btn:disabled { background: #3a3a3a; color: #6b7280; }
+
+        .chatbox-send-btn:not(:disabled):hover {
             transform: scale(1.1);
             box-shadow: 0 6px 18px rgba(59, 130, 246, 0.45);
         }
@@ -3395,11 +3401,7 @@
         };
 
         let lastTopicId = null; // Last of the 6 main topics answered, so "show this as a table" has context
-        // Selected store survives a page refresh, so its daily question count stays in view
-        let currentStore = (function () {
-            try { const saved = localStorage.getItem('evaCurrentStore'); if (saved && storeDatabase[saved]) return saved; } catch (e) { /* storage blocked */ }
-            return '99999'; // Default store
-        })();
+        let currentStore = '99999'; // Default store
         let currentModule = null; // Track current module
         let lastUserMessage = ''; // Track last user question for favourites
         let favourites = JSON.parse(localStorage.getItem('evaFavourites') || '[]');
@@ -3419,28 +3421,26 @@
             '10004': { plan: 'pro', dailyLimit: 100 },  // example: custom pro cap for this customer
             '10005': { plan: 'free' }
         };
-        const QUOTA_USAGE_KEY = 'evaQuestionUsage';     // { date: 'YYYY-MM-DD', counts: { store: n } }
-        const PLAN_OVERRIDES_KEY = 'evaStorePlanUpgrades'; // stores upgraded from the popup (demo only)
-
-        function readJson(key, fallback) {
-            try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; }
-        }
-        function writeJson(key, val) {
-            try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { /* storage blocked */ }
-        }
+        // Prototype: usage and upgrades live in page memory only, so refreshing the tab resets every
+        // store's quota (handy for demos). In production the server should track usage per store per day.
+        let questionUsage = { date: null, counts: {} };  // { date: 'YYYY-MM-DD', counts: { store: n } }
+        const planUpgrades = {};                          // stores upgraded from the popup: { store: 'pro' }
+        ['evaQuestionUsage', 'evaStorePlanUpgrades', 'evaCurrentStore'].forEach(k => {
+            try { localStorage.removeItem(k); } catch (e) { /* storage blocked */ }  // leftovers from earlier builds
+        });
         function todayKey() {
             const d = new Date();
             return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
         }
         // Usage resets automatically on the first question of a new day (local time)
         function readUsage() {
-            const usage = readJson(QUOTA_USAGE_KEY, null);
-            return usage && usage.date === todayKey() ? usage : { date: todayKey(), counts: {} };
+            if (questionUsage.date !== todayKey()) questionUsage = { date: todayKey(), counts: {} };
+            return questionUsage;
         }
 
         function getStoreQuota(store) {
             const cfg = storePlans[store] || { plan: 'free' };
-            const upgraded = readJson(PLAN_OVERRIDES_KEY, {})[store] === 'pro';
+            const upgraded = planUpgrades[store] === 'pro';
             const plan = upgraded ? 'pro' : (PLAN_DEFAULTS[cfg.plan] ? cfg.plan : 'free');
             // A custom cap only applies to the plan it was set for
             const limit = !upgraded && cfg.dailyLimit != null ? cfg.dailyLimit : PLAN_DEFAULTS[plan].dailyLimit;
@@ -3456,22 +3456,39 @@
                 updateQuotaBar();
                 return false;
             }
-            const usage = readUsage();
-            usage.counts[currentStore] = quota.used + 1;
-            writeJson(QUOTA_USAGE_KEY, usage);
+            readUsage().counts[currentStore] = quota.used + 1;
+            // That was the store's last question: once its answer is shown, tell the user (and
+            // offer the upgrade), since the input locks and they can't ask again to find out
+            if (quota.remaining === 1) pendingLimitNotice = getStoreQuota(currentStore);
             updateQuotaBar();
             return true;
+        }
+
+        let pendingLimitNotice = null;
+        let limitNoticeTimer = null;
+        // Called after each AI reply: shows the notice right away, unless more parts of a
+        // multi-part answer are still on their way (a typing indicator is showing)
+        function queueLimitNotice() {
+            if (!pendingLimitNotice) return;
+            clearTimeout(limitNoticeTimer);
+            limitNoticeTimer = setTimeout(() => {
+                if (!pendingLimitNotice || chatboxBody.querySelector('.ai-typing')) return;
+                const quota = pendingLimitNotice;
+                pendingLimitNotice = null;
+                showQuotaReached(quota, true);
+            }, 0);
         }
 
         function storeLabel(store) {
             return storeDatabase[store] ? `Store #${store} (${storeDatabase[store].name})` : `Store #${store}`;
         }
 
-        function showQuotaReached(quota) {
+        // instant: append straight away (no typing indicator), e.g. right after the last allowed answer
+        function showQuotaReached(quota, instant) {
             const body = document.getElementById('chatboxBody');
-            const typingDiv = appendTyping();
-            setTimeout(() => {
-                typingDiv.remove();
+            const typingDiv = instant ? null : appendTyping();
+            const render = () => {
+                if (typingDiv) typingDiv.remove();
                 const div = document.createElement('div');
                 div.className = 'chat-msg';
                 const card = quota.plan === 'free'
@@ -3491,7 +3508,8 @@
                     <div class="chat-msg-content">${card}</div>`;
                 body.appendChild(div);
                 scrollToBottom();
-            }, 700);
+            };
+            if (instant) render(); else setTimeout(render, 700);
         }
 
         function updateQuotaBar() {
@@ -3511,6 +3529,12 @@
             const outText = 'Daily limit reached for this store';
             if (!quota.remaining) input.placeholder = outText;
             else if (input.placeholder === outText) input.placeholder = 'Type your message here...';
+            // Out of questions: lock the input and send button until the quota resets or the store upgrades
+            const locked = !quota.remaining;
+            input.disabled = locked;
+            if (locked) input.value = '';
+            document.getElementById('chatboxSendBtn').disabled = locked;
+            input.closest('.chatbox-input-wrap').classList.toggle('disabled', locked);
         }
 
         // ----- Upgrade popup -----
@@ -3533,9 +3557,7 @@
         // button should hand off to checkout / sales, and the plan should come from the account.
         document.getElementById('evaUpgradeConfirm').addEventListener('click', function () {
             const store = currentStore;
-            const upgrades = readJson(PLAN_OVERRIDES_KEY, {});
-            upgrades[store] = 'pro';
-            writeJson(PLAN_OVERRIDES_KEY, upgrades);
+            planUpgrades[store] = 'pro';
             closeUpgradeModal();
             updateQuotaBar();
             const quota = getStoreQuota(store);
@@ -4511,7 +4533,6 @@
             if (storeMatch) {
                 currentStore = storeMatch[1];
                 if (storeDatabase[currentStore]) {
-                    try { localStorage.setItem('evaCurrentStore', currentStore); } catch (e) { /* storage blocked */ }
                     updateQuotaBar();
                     showTypingThenCustom(`📍 Switched to <b>${storeDatabase[currentStore].name}</b> (Store #${currentStore}). What would you like to know?`);
                     return;
@@ -5352,6 +5373,7 @@
             }
             chatboxBody.appendChild(div);
             scrollToBottom();
+            queueLimitNotice();
         }
 
         function scrollToBottom() {
@@ -5791,6 +5813,16 @@
             chatboxBody.classList.remove('has-messages');
             document.getElementById('chatboxPanel').classList.remove('has-messages');
             chatboxBody.innerHTML = `<div class="chat-msg" id="welcome-msg">${welcomeMessageHtml()}</div>`;
+
+            // Still out of questions: explain why the input is locked in the fresh chat too
+            const quota = getStoreQuota(currentStore);
+            if (!quota.remaining) {
+                pendingLimitNotice = null;
+                clearTimeout(limitNoticeTimer);
+                chatboxBody.classList.add('has-messages');
+                document.getElementById('chatboxPanel').classList.add('has-messages');
+                showQuotaReached(quota, true);
+            }
 
             // Brief visual feedback on the button
             const btn = document.getElementById('chatboxClearChat');
